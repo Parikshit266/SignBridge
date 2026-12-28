@@ -45,43 +45,79 @@ export default function App() {
 
     socket.onopen = () => {
       if (active) setStreamStatus('live');
-    };
-    socket.onmessage = (event) => {
-      framePending = false;
-      if (!active) return;
-      try {
-        const result = JSON.parse(event.data);
-        const frame = pendingFrameRef.current;
-        pendingFrameRef.current = null;
-        setPrediction(result);
-        if (modeRef.current === 'collect' && result.detected && frame && !candidateRef.current) {
-          const previous = stablePredictionRef.current;
-          // Gate on a hand being present for several frames, not on the model
-          // agreeing with itself. Hard letters can be misclassified or jitter.
-          const next = { label: result.label, count: previous.count + 1 };
-          stablePredictionRef.current = next;
-          if (next.count >= 4) {
-            const item = { blob: frame, label: result.label, url: URL.createObjectURL(frame) };
-            candidateRef.current = item;
-            setCandidate(item);
-            setCorrectionLabel(result.label);
-            setCorrectingCandidate(false);
-            setSampleStatus('');
-            stablePredictionRef.current = { label: '', count: 0 };
-          }
-        } else if (!result.detected) {
-          stablePredictionRef.current = { label: '', count: 0 };
-        }
-      } catch {
-        setError('The recognition service returned an unreadable response.');
+   };
+   socket.onmessage = (event) => {
+  framePending = false;
+
+  if (!active) return;
+
+  try {
+    const result = JSON.parse(event.data);
+
+    const frame = pendingFrameRef.current;
+    pendingFrameRef.current = null;
+
+    // Handle uncertain predictions or missing hands.
+    if (!result.detected || !result.label) {
+      stablePredictionRef.current = { label: '', count: 0 };
+      setPrediction(result);
+      return;
+    }
+
+    // Collect examples mode.
+    if (modeRef.current === 'collect') {
+      const previous = stablePredictionRef.current;
+
+      const next = {
+        label: result.label,
+        count: previous.label === result.label
+          ? previous.count + 1
+          : 1
+      };
+
+      stablePredictionRef.current = next;
+
+      if (next.count >= 4 && frame && !candidateRef.current) {
+        const item = {
+          blob: frame,
+          label: result.label,
+          url: URL.createObjectURL(frame)
+        };
+
+        candidateRef.current = item;
+        setCandidate(item);
+        setCorrectionLabel(result.label);
+        setCorrectingCandidate(false);
+        setSampleStatus('');
+
+        stablePredictionRef.current = { label: '', count: 0 };
       }
+
+      return;
+    }
+
+    // Normal recognition mode.
+    const previous = stablePredictionRef.current;
+
+    const next = {
+      label: result.label,
+      count: previous.label === result.label
+        ? previous.count + 1
+        : 1
     };
-    socket.onerror = () => {
-      if (active) {
-        setStreamStatus('error');
-        setError('Could not connect to live recognition. Check that the backend is running.');
-      }
-    };
+
+    stablePredictionRef.current = next;
+
+    // Display only after three consecutive matching predictions.
+    if (next.count >= 3) {
+      setPrediction(result);
+    }
+
+  } catch {
+    setError('The recognition service returned an unreadable response.');
+  }
+};
+
     socket.onclose = () => {
       if (active) setStreamStatus('disconnected');
     };
@@ -142,6 +178,8 @@ export default function App() {
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setCameraOn(false);
+    setPrediction(null);
+    stablePredictionRef.current = { label: '', count: 0 };
     setStreamStatus('off');
   }
 
